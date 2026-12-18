@@ -1,20 +1,91 @@
+
 name: Build IPA
-on: [push, workflow_dispatch]
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Descomprimir y Compilar
+      - name: Descargar proyecto
+        uses: actions/checkout@v4
+
+      - name: Preparar archivos
+        shell: bash
         run: |
-          unzip -o *.zip -d proyecto
-          cd proyecto
-          xcodebuild -project ThreeOneOSFive.xcodeproj -scheme 3105 -sdk iphoneos -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" BUILD_DIR=$PWD/build
-          mkdir -p Payload
-          cp -r build/Release-iphoneos/*.app Payload/
+          set -euo pipefail
+          shopt -s nullglob
+
+          ZIP_FILES=( *.zip )
+
+          if [ ${#ZIP_FILES[@]} -eq 0 ]; then
+            echo "ERROR: No se encontró ningún ZIP en el repositorio."
+            exit 1
+          fi
+
+          mkdir -p proyecto
+
+          for file in "${ZIP_FILES[@]}"; do
+            unzip -o "$file" -d proyecto
+          done
+
+          PROJECT_PATH=$(find proyecto -name "ThreeOneOSFive.xcodeproj" -print -quit)
+
+          if [ -z "$PROJECT_PATH" ]; then
+            echo "ERROR: No se encontró ThreeOneOSFive.xcodeproj."
+            exit 1
+          fi
+
+          echo "PROJECT_PATH=$PROJECT_PATH" >> "$GITHUB_ENV"
+
+      - name: Verificar esquema
+        run: |
+          xcodebuild -list -project "$PROJECT_PATH"
+
+      - name: Compilar aplicación
+        run: |
+          set -euo pipefail
+
+          xcodebuild \
+            -project "$PROJECT_PATH" \
+            -scheme 3105 \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Crear IPA
+        run: |
+          set -euo pipefail
+
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
+
+          mkdir -p output/Payload
+
+          APPS=( "$APP_PATH"/*.app )
+
+          if [ ! -d "${APPS[0]:-}" ]; then
+            echo "ERROR: No se encontró la aplicación compilada."
+            exit 1
+          fi
+
+          cp -R "${APPS[0]}" output/Payload/
+
+          cd output
           zip -r ThreeOneOSFive.ipa Payload
+
       - name: Subir IPA
         uses: actions/upload-artifact@v4
         with:
           name: ThreeOneOSFive-IPA
-          path: proyecto/ThreeOneOSFive.ipa
+          path: output/ThreeOneOSFive.ipa
+          if-no-files-found: error
